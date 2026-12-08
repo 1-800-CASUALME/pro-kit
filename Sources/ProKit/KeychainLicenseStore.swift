@@ -33,8 +33,10 @@ public struct KeychainLicenseStore: LicenseStore {
         try write(try JSONEncoder().encode(license), account: Self.licenseAccount)
     }
 
+    /// Deletes the licence from both Keychains, so a stale copy can't migrate back.
     public func clear() throws {
-        try delete(Self.licenseAccount, dataProtection: usesDataProtectionKeychain)
+        if usesDataProtectionKeychain { try delete(Self.licenseAccount, dataProtection: true) }
+        try delete(Self.licenseAccount, dataProtection: false)
     }
 
     public func installID() throws -> String {

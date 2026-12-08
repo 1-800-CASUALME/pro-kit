@@ -35,6 +35,23 @@ public struct StoredLicense: Codable, Sendable, Equatable {
         self.lastAttemptFailed = lastAttemptFailed
         self.revoked = revoked
     }
+
+    enum CodingKeys: String, CodingKey {
+        case key, activationID, lastGood, lastGoodAt, lastAttemptAt, lastAttemptFailed, revoked
+    }
+
+    /// Tolerant on purpose: only the key is required, so an item written by an older or newer
+    /// version of ProKit still reads, and is never thrown away and overwritten.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        key = try container.decode(String.self, forKey: .key)
+        activationID = try? container.decodeIfPresent(String.self, forKey: .activationID)
+        lastGood = try? container.decodeIfPresent(LicenseKeyInfo.self, forKey: .lastGood)
+        lastGoodAt = try? container.decodeIfPresent(Date.self, forKey: .lastGoodAt)
+        lastAttemptAt = try? container.decodeIfPresent(Date.self, forKey: .lastAttemptAt)
+        lastAttemptFailed = (try? container.decodeIfPresent(Bool.self, forKey: .lastAttemptFailed)) ?? false
+        revoked = (try? container.decodeIfPresent(Bool.self, forKey: .revoked)) ?? false
+    }
 }
 
 /// Where the licence and the per-install id are kept.
