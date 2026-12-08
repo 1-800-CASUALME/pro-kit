@@ -3,7 +3,7 @@ import Foundation
 
 /// What went wrong with something the user asked for, in terms the screen can say.
 public enum ProError: Error, Sendable, Equatable {
-    /// Polar doesn't know this key.
+    /// Polar doesn't accept this key: unknown, revoked, disabled or expired.
     case unknownKey
     /// Polar won't activate it here: the Macs are used up, or the key was turned off.
     case notPermitted
@@ -13,7 +13,7 @@ public enum ProError: Error, Sendable, Equatable {
     case offline
     /// Polar refused the request.
     case rejected
-    /// The Keychain wouldn't save.
+    /// The Keychain wouldn't read or save.
     case storage
 }
 
@@ -32,7 +32,7 @@ public final class Pro: ObservableObject {
     public let isSourceBuild: Bool
 
     @Published public private(set) var entitlement: Entitlement
-    /// A call to Polar is in flight.
+    /// Something the user asked for is in flight. Background checks don't set it.
     @Published public private(set) var isWorking = false
     /// The last thing the user asked for that didn't work. Cleared by the next attempt.
     @Published public private(set) var lastError: ProError?
@@ -70,6 +70,12 @@ public final class Pro: ObservableObject {
     private let client: PolarLicenseClient
     private let now: @Sendable () -> Date
     private var stored: StoredLicense?
+    /// The Keychain couldn't be read. Nothing is written until a read succeeds, so a locked
+    /// or refused Keychain can't cost the user their stored key.
+    private var loadFailed = false
+    /// One operation at a time, user-initiated or background.
+    private var isBusy = false
+    private var backgroundCheck: Task<Bool, Never>?
     private var checker: Task<Void, Never>?
     var deviceName: () -> String = { Device.computerName }
 
@@ -87,26 +93,181 @@ public final class Pro: ObservableObject {
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         let store = store ?? KeychainLicenseStore(service: config.keychainService)
-        let loaded = (try? store.load()) ?? nil
+        var loaded: StoredLicense?
+        var failed = false
+        do {
+            loaded = try store.load()
+        } catch {
+            failed = true
+        }
         self.config = config
         self.store = store
         self.client = PolarLicenseClient(config: config, transport: transport)
         self.now = now
         self.isSourceBuild = sourceBuild ?? Device.isSourceBuild(officialTeamID: config.officialTeamID)
         self.stored = loaded
+        self.loadFailed = failed
         self.entitlement = Entitlement.evaluate(loaded, config: config, now: now())
     }
 
     // MARK: - Actions
 
     /// Activates this Mac with a pasted key. Returns whether Pro is now active.
+    ///
+    /// The same key that is already on this Mac is checked rather than activated again, so
+    /// pasting it twice never takes a second slot. A new key is validated first, so an unknown
+    /// key or another app's key is refused before it uses a slot.
     @discardableResult
     public func activate(key raw: String) async -> Bool {
         let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !isWorking else { return false }
-        isWorking = true
-        defer { isWorking = false }
+        guard !key.isEmpty, await beginUserAction() else { return false }
+        defer { endUserAction() }
+        guard reloadIfNeeded() else {
+            lastError = .storage
+            return false
+        }
+        return await performActivate(key: key)
+    }
+
+    /// Checks the key with Polar if a check is due (once a day), or now with `force`.
+    /// Always re-applies the offline rules, so a lapsed grace period shows up. If the caller
+    /// is cancelled, the check still finishes and is recorded.
+    public func refresh(force: Bool = false) async {
+        _ = reloadIfNeeded()
+        reevaluate()
+        if let running = backgroundCheck {
+            _ = await running.value
+            return
+        }
+        guard !isBusy, let license = stored, license.activationID != nil, !license.revoked else { return }
+        guard force || Entitlement.isCheckDue(license, config: config, now: now()) else { return }
+        let task = Task { await self.backgroundCheckBody() }
+        backgroundCheck = task
+        _ = await task.value
+        backgroundCheck = nil
+    }
+
+    /// Restore: brings Pro back on this Mac with the stored key, by activating again if
+    /// Polar dropped this Mac, or by checking now. Returns `false` with no stored key; the
+    /// activation screen then opens the customer portal so the buyer can copy their key.
+    @discardableResult
+    public func restore() async -> Bool {
+        guard await beginUserAction() else { return false }
+        defer { endUserAction() }
+        guard reloadIfNeeded() else {
+            lastError = .storage
+            return false
+        }
+        guard let license = stored else { return false }
         lastError = nil
+        if license.revoked || license.activationID == nil {
+            return await performActivate(key: license.key)
+        }
+        return await performCheck(userAsked: true)
+    }
+
+    /// Frees this Mac's slot with Polar and forgets the key here.
+    @discardableResult
+    public func deactivate() async -> Bool {
+        guard await beginUserAction() else { return false }
+        defer { endUserAction() }
+        guard reloadIfNeeded() else {
+            lastError = .storage
+            return false
+        }
+        guard let license = stored else { return false }
+        lastError = nil
+
+        if let activation = license.activationID {
+            do {
+                try await client.deactivate(key: license.key, activationID: activation)
+            } catch .notFound {
+                // Already gone on Polar's side. Forget it here too.
+            } catch {
+                lastError = Self.userError(error)
+                return false
+            }
+        }
+        do {
+            try store.clear()
+        } catch {
+            lastError = .storage
+            return false
+        }
+        stored = nil
+        reevaluate()
+        return true
+    }
+
+    /// Refreshes now and then every `interval` while the app runs, so a subscription's grace
+    /// period ending, or a daily check, happens without a relaunch. Safe to call twice. Ends
+    /// by itself when the `Pro` object goes away.
+    public func startChecking(every interval: Duration = .seconds(3_600)) {
+        guard checker == nil else { return }
+        checker = Task { [weak self] in
+            while !Task.isCancelled {
+                if let pro = self {
+                    await pro.refresh()
+                } else {
+                    return
+                }
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+
+    public func stopChecking() {
+        checker?.cancel()
+        checker = nil
+    }
+
+    // MARK: - Exclusion
+
+    /// Waits out a background check, then takes the lock. `false` if another user action holds it.
+    private func beginUserAction() async -> Bool {
+        if let running = backgroundCheck { _ = await running.value }
+        guard !isBusy else { return false }
+        isBusy = true
+        isWorking = true
+        return true
+    }
+
+    private func endUserAction() {
+        isBusy = false
+        isWorking = false
+    }
+
+    private func backgroundCheckBody() async -> Bool {
+        guard !isBusy else { return isActive }
+        isBusy = true
+        defer { isBusy = false }
+        return await performCheck(userAsked: false)
+    }
+
+    // MARK: - Work (the caller holds the lock)
+
+    private func performActivate(key: String) async -> Bool {
+        lastError = nil
+
+        // The key already on this Mac: check it instead of taking a second slot.
+        if let current = stored, current.key == key, current.activationID != nil, !current.revoked {
+            let active = await performCheck(userAsked: true)
+            if stored?.activationID != nil { return active }
+            lastError = nil // Polar dropped this Mac. Activate it again below.
+        }
+
+        // Look before taking a slot. Validating without an activation id uses none.
+        let preview: LicenseKeyInfo
+        do {
+            preview = try await client.validate(key: key, activationID: nil, benefitID: nil)
+        } catch {
+            lastError = Self.userError(error)
+            return false
+        }
+        guard config.benefit(id: preview.benefitID) != nil else {
+            lastError = .wrongApp
+            return false
+        }
 
         let installID = (try? store.installID()) ?? UUID().uuidString
         var meta = [
@@ -159,81 +320,11 @@ public final class Pro: ObservableObject {
         return isActive
     }
 
-    /// Checks the key with Polar if a check is due (once a day), or now with `force`.
-    /// Always re-applies the offline rules, so a lapsed grace period shows up.
-    public func refresh(force: Bool = false) async {
-        _ = await check(force: force, userAsked: false)
-    }
-
-    /// Restore: brings Pro back on this Mac with the stored key, by activating again if
-    /// Polar dropped this Mac, or by checking now. Returns `false` with no stored key; the
-    /// activation screen then opens the customer portal so the buyer can copy their key.
-    @discardableResult
-    public func restore() async -> Bool {
-        guard let license = stored, !isWorking else { return false }
-        if license.revoked || license.activationID == nil {
-            return await activate(key: license.key)
+    private func performCheck(userAsked: Bool) async -> Bool {
+        guard var license = stored, let activation = license.activationID, !license.revoked else {
+            reevaluate()
+            return isActive
         }
-        return await check(force: true, userAsked: true)
-    }
-
-    /// Frees this Mac's slot with Polar and forgets the key here.
-    @discardableResult
-    public func deactivate() async -> Bool {
-        guard let license = stored, !isWorking else { return false }
-        isWorking = true
-        defer { isWorking = false }
-        lastError = nil
-
-        if let activation = license.activationID {
-            do {
-                try await client.deactivate(key: license.key, activationID: activation)
-            } catch .notFound {
-                // Already gone on Polar's side. Forget it here too.
-            } catch {
-                lastError = Self.userError(error)
-                return false
-            }
-        }
-        do {
-            try store.clear()
-        } catch {
-            lastError = .storage
-            return false
-        }
-        stored = nil
-        reevaluate()
-        return true
-    }
-
-    /// Refreshes now and then every `interval` while the app runs, so a subscription's grace
-    /// period ending, or a daily check, happens without a relaunch. Safe to call twice.
-    public func startChecking(every interval: Duration = .seconds(3_600)) {
-        guard checker == nil else { return }
-        checker = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: interval)
-            }
-        }
-    }
-
-    public func stopChecking() {
-        checker?.cancel()
-        checker = nil
-    }
-
-    // MARK: - Internals
-
-    private func check(force: Bool, userAsked: Bool) async -> Bool {
-        reevaluate()
-        guard var license = stored, !isWorking else { return isActive }
-        guard let activation = license.activationID, !license.revoked else { return isActive }
-        guard force || Entitlement.isCheckDue(license, config: config, now: now()) else { return isActive }
-
-        isWorking = true
-        defer { isWorking = false }
-        if userAsked { lastError = nil }
 
         do {
             let info = try await client.validate(
@@ -260,6 +351,11 @@ public final class Pro: ObservableObject {
             license.revoked = true
             license.activationID = nil
         } catch {
+            // A cancelled request says nothing about the network. Record nothing.
+            if Task.isCancelled {
+                reevaluate()
+                return isActive
+            }
             // Offline, Polar down, or an answer we can't read: never a lockout.
             license.lastAttemptAt = now()
             license.lastAttemptFailed = true
@@ -274,6 +370,19 @@ public final class Pro: ObservableObject {
         stored = license
         reevaluate()
         return isActive
+    }
+
+    /// Retries a Keychain read that failed earlier. `false` while it still fails.
+    private func reloadIfNeeded() -> Bool {
+        guard loadFailed else { return true }
+        do {
+            stored = try store.load()
+            loadFailed = false
+            reevaluate()
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func reevaluate() {

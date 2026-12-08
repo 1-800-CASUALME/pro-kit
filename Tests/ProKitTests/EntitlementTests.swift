@@ -141,6 +141,25 @@ struct EntitlementTests {
         #expect(Entitlement.isCheckDue(stored(failed: false), config: config, now: days(-2)))
     }
 
+    @Test("a stored licence from another ProKit version still reads")
+    func tolerantStorage() throws {
+        let json = """
+        {"key":"TIES-1","activationID":"a1","futureField":42,
+         "lastGood":{"id":"k1","benefitID":"\(Fixture.tiesBenefit)","plan":"lifetime","seats":5},
+         "lastGoodAt":0}
+        """
+        let license = try JSONDecoder().decode(StoredLicense.self, from: Data(json.utf8))
+        #expect(license.key == "TIES-1")
+        #expect(license.activationID == "a1")
+        #expect(license.lastGood?.benefitID == Fixture.tiesBenefit)
+        #expect(license.lastGood?.plan == nil, "an unknown plan reads as nil, not as a broken item")
+        #expect(license.lastAttemptFailed == false)
+        #expect(license.revoked == false)
+
+        let roundTrip = try JSONDecoder().decode(StoredLicense.self, from: JSONEncoder().encode(stored()))
+        #expect(roundTrip == stored())
+    }
+
     @Test("nothing to check without an activation")
     func nothingToCheck() {
         var license = stored()

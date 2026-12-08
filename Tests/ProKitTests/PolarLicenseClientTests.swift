@@ -142,6 +142,15 @@ struct PolarLicenseClientTests {
         }
     }
 
+    @Test("a 200 carrying a status other than granted is a final no")
+    func nonGrantedStatus() async {
+        let body = Fixture.validated(Fixture.licenseKey(extra: ["status": "revoked"]))
+        let client = PolarLicenseClient(config: Fixture.config(), transport: MockTransport { _, _ in (200, body) })
+        await #expect(throws: PolarError.notFound(detail: "License key status is revoked.")) {
+            _ = try await client.validate(key: Fixture.key, activationID: nil, benefitID: nil)
+        }
+    }
+
     @Test("a network failure is unreachable, never a verdict")
     func networkFailure() async {
         let client = PolarLicenseClient(config: Fixture.config(), transport: MockTransport.offline)
