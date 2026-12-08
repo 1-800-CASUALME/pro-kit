@@ -93,6 +93,8 @@ public struct ProConfig: Sendable {
         self.retryInterval = retryInterval
         self.officialTeamID = officialTeamID
         self.apiVersion = apiVersion
+        assert(UUID(uuidString: organizationID) != nil, "organizationID is the UUID from Polar's Settings, Identifiers, not the slug")
+        assert(benefits.allSatisfy { UUID(uuidString: $0.id) != nil }, "benefit ids are UUIDs from Catalog, Benefits")
         let bundle = Bundle.main.bundleIdentifier ?? appName.lowercased()
         self.keychainService = keychainService ?? "\(bundle).pro-kit\(sandbox ? ".sandbox" : "")"
     }
