@@ -46,6 +46,26 @@ public struct LicenseKeyInfo: Sendable, Codable, Equatable {
         self.renewsAt = renewsAt
         self.activationID = activationID
     }
+
+    enum CodingKeys: String, CodingKey {
+        case id, benefitID, customerID, displayKey, limitActivations, expiresAt, plan
+        case subscriptionEndsAt, renewsAt, activationID
+    }
+
+    /// Tolerant on purpose: a plan value this version doesn't know reads as `nil`.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        benefitID = try container.decode(String.self, forKey: .benefitID)
+        customerID = try? container.decodeIfPresent(String.self, forKey: .customerID)
+        displayKey = try? container.decodeIfPresent(String.self, forKey: .displayKey)
+        limitActivations = try? container.decodeIfPresent(Int.self, forKey: .limitActivations)
+        expiresAt = try? container.decodeIfPresent(Date.self, forKey: .expiresAt)
+        plan = try? container.decodeIfPresent(ProPlan.self, forKey: .plan)
+        subscriptionEndsAt = try? container.decodeIfPresent(Date.self, forKey: .subscriptionEndsAt)
+        renewsAt = try? container.decodeIfPresent(Date.self, forKey: .renewsAt)
+        activationID = try? container.decodeIfPresent(String.self, forKey: .activationID)
+    }
 }
 
 /// How a Polar call failed, sorted by what the app should do about it.
@@ -101,6 +121,11 @@ public struct PolarLicenseClient: Sendable {
         )
         let data = try await post("validate", body: body)
         let dto: LicenseKeyDTO = try decode(data)
+        // Polar answers 404 for a key that isn't granted. Should a 200 ever carry another
+        // status, treat it as the same final answer.
+        if let status = dto.status, status != "granted" {
+            throw .notFound(detail: "License key status is \(status).")
+        }
         var info = dto.info
         info.activationID = dto.activation?.id ?? activationID
         return info
@@ -219,6 +244,7 @@ struct DeactivateBody: Encodable {
 struct LicenseKeyDTO: Decodable {
     let id: String
     let benefitId: String
+    let status: String?
     let customerId: String?
     let displayKey: String?
     let limitActivations: Int?
