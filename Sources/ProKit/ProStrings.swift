@@ -25,7 +25,8 @@ public struct ProStrings: Sendable {
             if entitlement.plan == .subscription, entitlement.isOffline, let grace = entitlement.graceEndsAt {
                 return text(.activeOffline, name, date(grace))
             }
-            if let end = entitlement.expiresAt { return text(.activeUntil, name, date(end)) }
+            // A one-time key's expiry can pass while offline; Pro stays on, so don't show it.
+            if let end = entitlement.expiresAt, end > Date() { return text(.activeUntil, name, date(end)) }
             if let renews = entitlement.renewsAt { return text(.activeRenews, name, date(renews)) }
             if entitlement.benefits.isEmpty { return text(.supporter, config.appName) }
             return entitlement.plan == .oneTime ? text(.activeKeep, name) : text(.active, name)
@@ -107,8 +108,8 @@ public struct ProStrings: Sendable {
         .ended: "%@ ended on %@.",
         .revoked: "This key no longer works on this Mac.",
         .sourceBuild: "Built from source, so everything is on.",
-        .unknownKey: "That key wasn't found.",
-        .notPermitted: "This key can't be activated here. It may already be on %@ Macs.",
+        .unknownKey: "That key isn't valid.",
+        .notPermitted: "This key can't be added here. It may already be on %@ Macs; free one in your Polar account.",
         .wrongApp: "This key is for another app.",
         .offline: "Can't reach Polar. Try again when you're online.",
         .rejected: "Polar didn't accept that. Check the key.",
@@ -136,8 +137,8 @@ public struct ProStrings: Sendable {
         .ended: "انتهى %@ في %@.",
         .revoked: "هذا المفتاح لم يعد يعمل على هذا الماك.",
         .sourceBuild: "بنيته من المصدر، لذا كل شيء مفعّل.",
-        .unknownKey: "لم نجد هذا المفتاح.",
-        .notPermitted: "تعذّر تفعيل هذا المفتاح هنا. ربما هو مفعّل على %@ أجهزة ماك.",
+        .unknownKey: "هذا المفتاح غير صالح.",
+        .notPermitted: "تعذّر تفعيل هذا المفتاح هنا. ربما هو مفعّل على %@ أجهزة ماك؛ ألغِ تفعيل أحدها من حسابك في Polar.",
         .wrongApp: "هذا المفتاح لتطبيق آخر.",
         .offline: "تعذّر الوصول إلى Polar. حاول مجددًا عند الاتصال بالإنترنت.",
         .rejected: "لم يقبل Polar الطلب. تحقق من المفتاح.",

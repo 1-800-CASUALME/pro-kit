@@ -61,7 +61,7 @@ struct ProStringsTests {
 
     @Test("the activation limit appears in the refusal")
     func limit() {
-        #expect(english.error(.notPermitted, activationLimit: 3) == "This key can't be activated here. It may already be on 3 Macs.")
+        #expect(english.error(.notPermitted, activationLimit: 3) == "This key can't be added here. It may already be on 3 Macs; free one in your Polar account.")
         #expect(arabic.error(.notPermitted, activationLimit: 3).contains("3"))
     }
 }

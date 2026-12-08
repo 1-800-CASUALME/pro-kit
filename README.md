@@ -127,7 +127,13 @@ licence.*
   version answers that way) count as offline. Nobody is locked out by an outage.
 - After a `404` the key stays in the Keychain and Restore activates this Mac again. That
   covers a customer removing this Mac in Polar's portal.
-- A key for a benefit this app doesn't list is refused, and its activation is freed at once.
+- Activation validates the key first, which uses no slot, so an unknown key or another app's
+  key is refused before it takes one. Pasting the key already on this Mac checks it instead
+  of activating again.
+- If the Keychain can't be read (locked, or a prompt was refused), ProKit writes nothing and
+  activates nothing until a read succeeds, so a stored key is never overwritten.
+- Background checks run on their own task and never lock the screen; only what the user
+  asked for sets `isWorking`.
 - Paused or ended Pro never touches the user's data; it only switches Pro features off.
 
 ## Checking a key on your server
