@@ -54,6 +54,8 @@ public final class Pro: ObservableObject {
     public var hasKey: Bool { stored != nil }
     /// The key, to send to your own server for hosted features. The server decides.
     public var licenseKey: String? { stored?.key }
+    /// This Mac's activation id, to send along with the key.
+    public var activationID: String? { stored?.activationID }
 
     /// Local Pro features: on with an active key, or in a source build (honour system).
     public var unlocksLocalFeatures: Bool { isActive || isSourceBuild }
@@ -106,11 +108,6 @@ public final class Pro: ObservableObject {
         defer { isWorking = false }
         lastError = nil
 
-        // A different key replacing an old one frees the old one's slot first.
-        if let old = stored, old.key != key, let oldActivation = old.activationID {
-            try? await client.deactivate(key: old.key, activationID: oldActivation)
-        }
-
         let installID = (try? store.installID()) ?? UUID().uuidString
         var meta = [
             "install_id": installID,
@@ -152,6 +149,10 @@ public final class Pro: ObservableObject {
             }
             lastError = .storage
             return false
+        }
+        // A new key replacing an old one frees the old key's slot, once the new one works.
+        if let old = stored, old.key != key, let oldActivation = old.activationID {
+            try? await client.deactivate(key: old.key, activationID: oldActivation)
         }
         stored = license
         reevaluate()

@@ -268,8 +268,21 @@ struct ProTests {
 
         transport.answer { action, _ in action == "deactivate" ? (204, Data()) : (200, Fixture.activationCreated()) }
         #expect(await pro.activate(key: "TIES-NEW-KEY-0000-0000-000000000000"))
-        #expect(transport.actions.suffix(2) == ["deactivate", "activate"])
+        #expect(transport.actions.suffix(2) == ["activate", "deactivate"])
+        let freed = MockTransport.flatBody(try #require(transport.requests.last))
+        #expect(freed["key"] == Fixture.key, "the old key's slot is freed")
         #expect(pro.licenseKey == "TIES-NEW-KEY-0000-0000-000000000000")
+    }
+
+    @Test("a new key that fails leaves the old one in place")
+    func replaceKeyFails() async throws {
+        let (pro, transport) = await activated()
+        transport.answer { _, _ in (404, Fixture.error("ResourceNotFound", "License key not found")) }
+        #expect(!(await pro.activate(key: "TIES-TYPO")))
+        #expect(pro.lastError == .unknownKey)
+        #expect(pro.isActive)
+        #expect(pro.licenseKey == Fixture.key)
+        #expect(!transport.actions.contains("deactivate"))
     }
 
     @Test("a source build gets local features without a key, but isn't active")
