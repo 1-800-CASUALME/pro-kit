@@ -6,9 +6,9 @@ import Testing
 /// `PROKIT_KEYCHAIN_TESTS=1 swift test --filter Keychain`
 @Suite("Keychain store", .enabled(if: ProcessInfo.processInfo.environment["PROKIT_KEYCHAIN_TESTS"] != nil))
 struct KeychainLicenseStoreTests {
-    @Test("round-trips the licence and keeps the install id through clear")
-    func roundTrip() throws {
-        let store = KeychainLicenseStore(service: "pro-kit.tests.\(UUID().uuidString)")
+    @Test("round-trips the licence and keeps the install id through clear", arguments: [false, true])
+    func roundTrip(preferDataProtection: Bool) throws {
+        let store = KeychainLicenseStore(service: "pro-kit.tests.\(UUID().uuidString)", preferDataProtection: preferDataProtection)
         defer { try? store.removeAll() }
 
         #expect(try store.load() == nil)
